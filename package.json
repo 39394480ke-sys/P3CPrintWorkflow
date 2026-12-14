@@ -1,0 +1,14 @@
+{
+  "name": "p3c-print-workflow",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/unit.test.mjs",
+    "smoke": "node test/smoke.mjs",
+    "mcp": "node src/mcp.mjs"
+  }
+}

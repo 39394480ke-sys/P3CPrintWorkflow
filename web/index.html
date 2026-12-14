@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>P3C 打印工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="top"><div><h1>P3C 打印工作台</h1><p>五色一体 · Bambu PLA Basic</p></div><button id="cloud" type="button" class="secondary">检查 Hi3D 连接</button></header>
+  <main class="workspace">
+    <aside class="sidebar">
+      <form id="new-job">
+        <label class="picker" for="input"><strong>添加参考图或模型</strong><span id="filename">PNG、JPG、WebP、GLB、3MF</span><input type="file" id="input" name="input" accept=".png,.jpg,.jpeg,.webp,.glb,.3mf" required></label>
+        <div id="cloud-settings" hidden><label>Hi3D 档位 <select name="model_type"><option value="flash">极速 Flash</option><option value="quality">高质 Quality</option><option value="master">大师 Master</option></select></label></div>
+        <button id="create" type="submit">创建任务</button>
+      </form>
+      <h2>任务</h2>
+      <nav id="jobs" aria-label="打印任务"></nav>
+    </aside>
+    <article id="detail" aria-label="任务详情" class="detail">
+      <div class="empty"><h2>选择一个任务</h2><p>导入模型后可检查颜色、底面和切片结果。</p></div>
+    </article>
+  </main>
+  <div id="notice" role="status" hidden></div>
+</body>
+</html>
