@@ -1,11 +1,13 @@
 """Minimal stdio MCP client for the project's Blender MCP server.
 
-Lets any AI agent (or a person) call the same Blender MCP tools that Codex uses,
-without an MCP-capable chat client. Run it with the project MCP environment:
+Lets any AI agent (or a person) call the same MCP tools that Codex uses, without an
+MCP-capable chat client: the Blender MCP (default) or the workbench's own P3C MCP
+(--server p3c, used for brush edit requests). Run it with the project MCP environment:
 
     data/blender-mcp/env/python.exe tools/mcp_call.py list
     data/blender-mcp/env/python.exe tools/mcp_call.py call execute_blender_code --code-file edit.py --prompt "..."
-    data/blender-mcp/env/python.exe tools/mcp_call.py call get_viewport_screenshot --args '{"max_size":800}' --save shot.png
+    data/blender-mcp/env/python.exe tools/mcp_call.py call look --args '{"max_size":800}' --save shot.png
+    data/blender-mcp/env/python.exe tools/mcp_call.py --server p3c call list_edit_requests
 
 Blender must already be running with the add-on (launch-blender-mcp.ps1).
 Safe mode is on by default, matching the Codex registration in README.
@@ -14,6 +16,7 @@ import argparse
 import base64
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 
@@ -35,7 +38,9 @@ def rpc(proc, message):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
+    parser.add_argument("--server", choices=["blender", "p3c"], default="blender")
     parser.add_argument("action", choices=["list", "call"])
     parser.add_argument("tool", nargs="?")
     parser.add_argument("--args", default="{}", help="JSON arguments")
@@ -46,7 +51,12 @@ def main():
 
     env = dict(os.environ, BLENDER_HOST="127.0.0.1", BLENDER_PORT="9876",
                BLENDER_MCP_SAFE_MODE=os.environ.get("BLENDER_MCP_SAFE_MODE", "1"), DISABLE_TELEMETRY="true")
-    proc = subprocess.Popen([sys.executable, "-m", "blender_mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    root = Path(__file__).resolve().parent.parent
+    command = [sys.executable, "-m", "blender_mcp"]
+    if opts.server == "p3c":
+        node = root / "data" / "node-env" / "node.exe"
+        command = [str(node) if node.exists() else "node", str(root / "src" / "mcp.mjs")]
+    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, encoding="utf-8", env=env)
     try:
         rpc(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize",

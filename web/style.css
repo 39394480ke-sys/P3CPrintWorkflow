@@ -136,3 +136,15 @@ details[open] > summary { margin-bottom:8px; }
   .rail { flex:1 1 100%; flex-direction:row; overflow-x:auto; }
   .toolbar { flex-wrap:wrap; justify-content:center; }
 }
+
+/* Brush edit */
+.brush-canvas { opacity:.55; cursor:crosshair; touch-action:none; }
+.viewport.has-image .card.side { left:auto; right:16px; top:64px; transform:none; width:min(340px,calc(100% - 32px)); max-height:calc(100% - 150px); overflow:auto; }
+.card .quote { border-left:3px solid var(--accent); padding:2px 0 2px 10px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.card .ask { display:block; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:12px; user-select:all; overflow-wrap:anywhere; }
+.swatches { display:inline-flex; gap:4px; }
+.swatches .mini { width:14px; height:14px; border-radius:4px; border:1px solid #0003; }
+textarea.text { resize:vertical; min-height:84px; }
+input[type=range] { accent-color:var(--accent); width:100%; }
+.viewport.brushing .stage-img:not(.brush-canvas) { pointer-events:none; }
+.viewport.with-side .stage-img { left:calc((100% - 356px) / 2); width:min(660px,calc(100% - 388px),78vh); }

@@ -30,6 +30,7 @@ micromamba create --yes --prefix $prefix --override-channels -c conda-forge 'nod
 1. 选择参考图、已分色 GLB 或原始多色 3MF。图片任务可选 Hi3D 极速、高质或大师档，先在面板确认建模报价，建模完再确认分色报价。Hi3D 的建模和分色结果均只下载 GLB，缺少 GLB 时任务面板会提示。
 2. 看前、侧、背、底面四个视角。默认 70 mm 高，最多五色。Blender 先在原姿态附近搜索稳定的落地角度，再切平底面 1 mm。绿色标出底面的实际接触区，面板显示前后贴床面积。模型参数支持沿用原姿态、手动调俯仰和侧倾、锁色以及调整 0–2% 的小色阈值。确认模型后切片。
 3. 查看用时、耗材和实际色位，确认后下载 P3C 单盘切片包。在 Bambu Studio 核对实际料位后发送。
+4. 想局部修改时，在视图下方点「画笔修改」，在正、侧、背或底面图上涂出要改的地方，写修改要求后提交（见下节「画笔局部修改」）。
 
 支持带顶点色的 GLB，以及带标准颜色组或可解析 Bambu 面色的 3MF。后处理保留源网格密度，切底、封底和局部拓扑修复会改变最终面数。分色 GLB 上限为 600 万面，超过 210 万面时使用低内存导入路径和更长的切片时限。3MF 的处理上限为 210 万三角面。无法解释的复杂细分涂色、纹理颜色组和多件模型会停在导入或网格验证。导入失败时会保留原始文件和错误。百分比由本地脚本按处理后的网格表面积计算，面板显示合并后的比例，「锁定要保留的原色」显示合并前的比例。色区锁定和参数操作保存于本地，每次改模型参数都会创建一个新版本。
 
@@ -39,6 +40,19 @@ micromamba create --yes --prefix $prefix --override-channels -c conda-forge 'nod
 - 程序在 `data/runtime` 建立独立 Bambu CLI 布局，展开原机型预设并从拓竹自带 P3C 定义读取 N11。CLI 自己生成切片包。工作台校验 ID、层高、实际用料、机型、尺寸和包内 G-code MD5。
 - 本地操作中途退出后会重新排队。付费提交结果不清楚时，在 Hi3D 找到原任务 ID 后从任务页恢复。原任务轮询不会再次发起生成。
 - 浏览器和本地 MCP 都通过同一个服务读取任务。本地 MCP 使用 `node src/mcp.mjs` 作为 stdio 程序，工作台先运行。它可以创建任务和查询摘要，付款及两道审批在工作台完成。
+
+## 画笔局部修改
+
+模型处理完成后（等待确认模型、等待确认切片包或已完成），视图下方有「画笔修改」。用画笔或橡皮在正、侧、背、底面任一视图上涂出区域，写修改要求后提交。原任务不变，工作台会新建一个子任务「原名 · 修改 N」：
+
+1. `edit_queue` → `edit_work`：后台 Blender 运行 `blender/edit_prepare.py`，用与 `render_views.py` 相同的正交相机把遮罩反投影到父任务已审批版本的 `model.3mf` 上，只保留该视角真正可见的面（光线遮挡检测）。产出放在子任务的 `edit/` 下：`base.glb`（`P3CModel` 整个模型，颜色在 CORNER 属性 `Color`；`BrushRegion` 是圈中面的副本，用于定位）、`overlay.png`（圈选区域染绿）和 `mask.json`（面数、面积、涉及颜色、当前打印色）。
+2. `await_edit`：等待任意能调用 MCP 的 AI。界面给出一句可复制的话「用 P3C MCP 处理画笔修改请求 <任务 ID>」，以及「在 Blender 中打开」（端口 9876 空闲时打开带窗口的 Blender，加载项目插件并导入 `base.glb`）和「取消修改」。
+3. AI 通过 P3C MCP（`node src/mcp.mjs`）的 `get_edit_request` 取得修改要求、文件路径和操作步骤，再通过 Blender MCP 自由修改：可以改颜色、局部细分或改网格。要求是单体闭合、尺寸不变、底面贴 z=0、总色数不超过 5。改完把 `P3CModel` 导出到请求里的 `output_glb`，调用 `submit_edit_result`。
+4. 工作台把 `edit/edited.glb` 当作新输入，按「原姿态、切底 0、高度不变、不锁色」重新处理、渲染，之后照常由用户确认模型和切片包。
+
+P3C MCP 新增的工具：`list_edit_requests`、`get_edit_request`、`submit_edit_result`。不支持 MCP 的 AI 或脚本可以用 `tools/mcp_call.py` 代为调用，例如 `data/blender-mcp/env/python.exe tools/mcp_call.py --server p3c call list_edit_requests`；不加 `--server` 时调用 Blender MCP。
+
+已知限制：Blender MCP 安全模式禁止从外部 `.blend` 追加数据，所以修改包用 GLB 传递；安全模式还会拒绝 `eval`、`ast` 和立即调用的 lambda 等写法，AI 需要按提示改写。工作台目前不会自己调用 AI，需要用户在 AI 里发出那句话。
 
 ## 在 Codex 中交互检查 Blender
 

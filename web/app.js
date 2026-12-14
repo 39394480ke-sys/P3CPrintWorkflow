@@ -6,11 +6,16 @@ const stageNames={
   generation_poll_queue:'Hi3D 建模中',generation_poll_work:'Hi3D 建模中',multicolor_quote_queue:'等待分色报价',multicolor_quote_work:'正在获取分色报价',
   await_multicolor_quote:'等待确认分色积分',multicolor_submit_queue:'等待提交分色',multicolor_submit_work:'正在提交分色',
   multicolor_poll_queue:'Hi3D 分色中',multicolor_poll_work:'Hi3D 分色中',failed:'处理遇到问题',
-  uncertain:'待核对 Hi3D 任务',reconcile_queue:'等待核对',reconcile_work:'正在核对'
+  uncertain:'待核对 Hi3D 任务',reconcile_queue:'等待核对',reconcile_work:'正在核对',
+  edit_queue:'等待定位圈选区域',edit_work:'正在定位圈选区域',await_edit:'等待 AI 修改'
 };
 const attention=/^(await_|failed|uncertain)/;
 const editable=['await_model','await_export','complete','failed','prepare_queue','slice_queue'];
 const views=[['front','正面'],['side','侧面'],['back','背面'],['bottom','底面'],['slice','切片']];
+const brushViews=['front','side','back','bottom'];
+const brushStages=['await_model','await_export','complete'];
+// Brush mode state. The canvas node is kept across re-renders so strokes survive.
+let brush=null;
 let active=new URLSearchParams(location.search).get('job') || localStorage.getItem('p3cActive');
 let shown='', listHash='', busy=false, noticeTimer, view='front';
 
@@ -74,7 +79,7 @@ function renderParams(j) {
   const box=$('params');
   if(!j){box.replaceChildren(h('p',{class:'muted'},'选择右侧任务，或上传新的参考图和模型。'));return;}
   if(!j.hasLocalModel){
-    box.replaceChildren(h('div',{class:'label'},'模型参数'),h('p',{class:'muted'},'Hi3D 生成的模型下载到本地后，可以在这里调整高度、颜色和摆放。'));
+    box.replaceChildren(h('div',{class:'label'},'模型参数'),h('p',{class:'muted'},j.edit?'AI 交回修改后的模型后，可以在这里调整高度、颜色和摆放。':'Hi3D 生成的模型下载到本地后，可以在这里调整高度、颜色和摆放。'));
     return;
   }
   const s=j.settings, can=editable.includes(j.stage);
@@ -147,7 +152,72 @@ function renderColors(j) {
   box.replaceChildren(...parts);
 }
 
+function editCard(j) {
+  const sel=j.edit.selection, ask='用 P3C MCP 处理画笔修改请求 '+j.id;
+  return h('section',{class:'card side'},h('h2',{},'等待 AI 修改'),
+    h('p',{class:'quote'},j.edit.prompt),
+    h('div',{class:'facts n'},h('span',{},'已定位 '+sel.faces.toLocaleString('zh-CN')+' 个面'),h('span',{},sel.area_mm2+' mm²'),
+      h('span',{class:'swatches'},sel.colors.slice(0,5).map(c=>h('span',{class:'mini',bg:c.hex,title:c.hex,'aria-hidden':'true'})))),
+    h('p',{class:'muted'},'在任意能调用 MCP 的 AI（Claude、Codex 等）里发送下面这句。AI 会通过 Blender MCP 改模型，再交回这里检查和切片。'),
+    h('code',{class:'ask'},ask),
+    h('div',{class:'actions'},
+      button('复制这句',async()=>{await navigator.clipboard.writeText(ask);notice('已复制。');},'primary'),
+      button('在 Blender 中打开',async()=>{const r=await api('/api/jobs/'+j.id+'/open_blender',{method:'POST',headers:{'X-P3C-Local':'1'}});notice(r.message);}),
+      button('取消修改',()=>act(j,'cancel_edit'))));
+}
+
+function brushPanel(j) {
+  const title=views.find(([k])=>k===view)?.[1]??'';
+  const tools=h('div',{class:'seg'},...[['paint','画笔'],['erase','橡皮']].map(([value,label])=>
+    h('label',{},h('input',{type:'radio',name:'brush-tool',value,checked:brush.tool===value,onchange:()=>{brush.tool=value;}}),h('span',{},label))));
+  const size=h('input',{type:'range',min:6,max:70,step:1,value:brush.size,'aria-label':'笔刷大小',oninput:ev=>{brush.size=Number(ev.target.value);}});
+  const text=h('textarea',{class:'text',rows:4,maxlength:1000,placeholder:'例如：给眼睛上色，跟原图类似，画出瞳孔和高光','aria-label':'修改要求',
+    oninput:ev=>{brush.prompt=ev.target.value;}});
+  text.value=brush.prompt;
+  return h('section',{class:'card side brush-panel'},h('h2',{},'画笔修改 · '+title),
+    h('p',{class:'muted'},'在图上涂出要改的地方，写清楚怎么改。提交后会生成一个新任务，原模型保留。'),
+    tools,h('label',{class:'in'},'笔刷大小',size),h('label',{class:'in'},'修改要求',text),
+    h('div',{class:'actions'},
+      button('提交修改',async()=>{
+        if(!brush.prompt.trim())throw new Error('请写下修改要求。');
+        if(!hasInk(brush.canvas))throw new Error('请先在图上涂出要修改的地方。');
+        const child=await api('/api/jobs/'+j.id+'/brush',{method:'POST',headers:{'Content-Type':'application/json','X-P3C-Local':'1'},
+          body:JSON.stringify({view,prompt:brush.prompt.trim(),mask:brush.canvas.toDataURL('image/png')})});
+        brush=null;active=child.id;localStorage.setItem('p3cActive',active);shown='';listHash='';
+        await refresh(true);
+      },'primary'),
+      button('清空',async()=>{clearCanvas();}),
+      button('退出画笔',async()=>{brush=null;shown='';await refresh(true);})));
+}
+
+function hasInk(canvas) {
+  const {data}=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height);
+  for(let i=3;i<data.length;i+=4)if(data[i]>25)return true;
+  return false;
+}
+function clearCanvas() {
+  const c=brush?.canvas;
+  if(c)c.getContext('2d').clearRect(0,0,c.width,c.height);
+}
+function makeCanvas() {
+  const c=h('canvas',{class:'stage-img brush-canvas',width:440,height:440,'aria-label':'圈选区域，按住拖动涂抹'});
+  const ctx=c.getContext('2d');
+  let last=null;
+  const at=ev=>{const r=c.getBoundingClientRect();return [(ev.clientX-r.left)*c.width/r.width,(ev.clientY-r.top)*c.height/r.height];};
+  const paint=(a,b)=>{
+    ctx.globalCompositeOperation=brush.tool==='erase'?'destination-out':'source-over';
+    ctx.strokeStyle=ctx.fillStyle='#52E07A';ctx.lineWidth=brush.size;ctx.lineCap='round';ctx.lineJoin='round';
+    ctx.beginPath();ctx.arc(b[0],b[1],brush.size/2,0,Math.PI*2);ctx.fill();
+    ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);ctx.stroke();
+  };
+  c.addEventListener('pointerdown',ev=>{c.setPointerCapture(ev.pointerId);last=at(ev);paint(last,last);});
+  c.addEventListener('pointermove',ev=>{if(!last)return;const p=at(ev);paint(last,p);last=p;});
+  for(const name of ['pointerup','pointercancel'])c.addEventListener(name,()=>{last=null;});
+  return c;
+}
+
 function statusCard(j) {
+  if(j.stage==='await_edit'&&j.edit?.selection)return editCard(j);
   if(j.stage==='uncertain'){
     const field=h('input',{class:'text',type:'text',placeholder:'Hi3D 任务 ID','aria-label':'Hi3D 任务 ID'});
     return h('section',{class:'card'},h('h2',{},'核对 Hi3D 原任务'),h('p',{class:'error'},j.error??''),
@@ -164,7 +234,7 @@ function statusCard(j) {
   }
   if(j.error){
     const actions=h('div',{class:'actions'});
-    if(j.stage==='failed'&&/^(prepare|slice|generation_poll|multicolor_poll)_work$/.test(j.failedOp??''))actions.append(button('重试当前步骤',()=>act(j,'retry'),'primary'));
+    if(j.stage==='failed'&&/^(edit|prepare|slice|generation_poll|multicolor_poll)_work$/.test(j.failedOp??''))actions.append(button('重试当前步骤',()=>act(j,'retry'),'primary'));
     if(j.stage==='failed'&&/(quote|submit)_work$/.test(j.failedOp??''))actions.append(button('重新取报价',()=>act(j,'refresh_quote'),'primary'));
     if(j.artifacts['generated.glb'])actions.append(h('a',{class:'btn',href:j.artifacts['generated.glb']},'下载原始 GLB'));
     return h('section',{class:'card'},h('h2',{},j.stage==='failed'?'处理遇到问题':'提示'),h('p',{class:'error'},j.error),actions);
@@ -182,13 +252,17 @@ function statusCard(j) {
 function renderViewport(j) {
   const box=$('viewport');
   if(!j){box.className='viewport';box.replaceChildren(h('div',{class:'empty'},h('strong',{},'拖入参考图或模型开始'),h('span',{},'左侧上传 PNG、JPG、WebP、分色 GLB 或 3MF')));return;}
-  const available=views.filter(([k])=>j.artifacts[k+'.png']);
+  if(brush&&brush.jobId!==j.id)brush=null;
+  const available=views.filter(([k])=>j.artifacts[k+'.png']&&(!brush||brushViews.includes(k)));
   if(!available.some(([k])=>k===view))view=available[0]?.[0]??'front';
+  if(brush&&brush.view!==view){brush.view=view;clearCanvas();}
   const parts=[];
-  const src=j.artifacts[view+'.png'];
-  if(src)parts.push(h('img',{class:'stage-img',src,alt:(views.find(([k])=>k===view)?.[1]??'')+'视图'}));
+  const src=j.artifacts[view+'.png']??j.artifacts['edit.png'];
+  if(src)parts.push(h('img',{class:'stage-img',src,alt:j.artifacts[view+'.png']?(views.find(([k])=>k===view)?.[1]??'')+'视图':'圈选区域'}));
+  if(brush)parts.push(brush.canvas);
   const m=j.model;
-  const tags=h('div',{class:'tags'},h('span',{class:'tag status '+statusClass(j.stage)},stageNames[j.stage]??j.stage));
+  const tags=h('div',{class:'tags'},h('span',{class:'tag status '+statusClass(j.stage)},brush?'画笔修改':stageNames[j.stage]??j.stage));
+  if(j.edit)tags.append(h('span',{class:'tag'},'改自 '+j.edit.parentName));
   if(m){
     tags.append(h('span',{class:'tag n'},m.dimensions_mm.join(' × ')+' mm'));
     const closed=m.open_or_nonmanifold_edges===0?' · 闭合':'';
@@ -196,11 +270,16 @@ function renderViewport(j) {
     if(view==='bottom'&&m.bed_area_mm2)tags.append(h('span',{class:'tag n'},'绿色为贴床区 · '+m.bed_area_mm2+' mm²'));
   }
   if(j.output&&view==='slice')tags.append(h('span',{class:'tag n'},'P3C '+j.output.printer_id+' · 0.20 mm · 树状支撑 25°'));
-  if(['await_export','complete'].includes(j.stage))tags.append(h('span',{class:'tag hint'},'下载后在 Bambu Studio 核对 AMS 料位再发送'));
+  if(['await_export','complete'].includes(j.stage)&&!brush)tags.append(h('span',{class:'tag hint'},'下载后在 Bambu Studio 核对 AMS 料位再发送'));
+  if(brush)tags.append(h('span',{class:'tag hint'},'按住拖动涂抹，换视角会清空'));
   parts.push(tags);
-  const card=statusCard(j);
+  const card=brush?brushPanel(j):statusCard(j);
   if(card)parts.push(card);
-  if(available.length||j.model){
+  if(brush){
+    parts.push(h('div',{class:'toolbar'},h('div',{class:'thumbs'},available.map(([k,title])=>
+      h('button',{type:'button',class:'thumb','aria-pressed':String(k===view),'aria-label':title,title,onclick:()=>{view=k;renderViewport(j);}},
+        h('img',{src:j.artifacts[k+'.png'],alt:''}))))));
+  } else if(available.length||j.model){
     const bar=h('div',{class:'toolbar'});
     if(available.length)bar.append(h('div',{class:'thumbs'},available.map(([k,title])=>
       h('button',{type:'button',class:'thumb','aria-pressed':String(k===view),'aria-label':title,title,onclick:()=>{view=k;shown='';refresh(true);}},
@@ -208,12 +287,16 @@ function renderViewport(j) {
     if(j.output)bar.append(h('span',{class:'stat n'},fmtTime(j.output.seconds)+' · '+j.output.grams.toFixed(2)+' g'));
     else if(m)bar.append(h('span',{class:'stat n'},m.colors.length+' 色'));
     if(j.artifacts['model.3mf']&&j.stage!=='complete')bar.append(h('a',{class:'btn',href:j.artifacts['model.3mf']},'模型 3MF'));
+    if(brushStages.includes(j.stage)&&j.artifacts['front.png'])bar.append(h('button',{type:'button',onclick:()=>{
+      if(!brushViews.includes(view))view='front';
+      brush={jobId:j.id,view,tool:'paint',size:26,prompt:'',canvas:makeCanvas()};renderViewport(j);
+    }},'画笔修改'));
     if(j.stage==='await_model')bar.append(button('确认模型并切片',()=>act(j,'approve_model',{revision:j.revision,modelHash:j.modelHash}),'primary'));
     if(j.stage==='await_export')bar.append(button('确认并解锁切片包',()=>act(j,'approve_export',{revision:j.revision,sliceHash:j.sliceHash}),'primary'));
     if(j.artifacts['print.gcode.3mf'])bar.append(h('a',{class:'btn primary',href:j.artifacts['print.gcode.3mf']},'下载切片包'));
     parts.push(bar);
   }
-  box.className='viewport'+(src?' has-image':'');
+  box.className='viewport'+(src?' has-image':'')+(brush?' brushing':'')+(card?.classList.contains('side')?' with-side':'');
   box.replaceChildren(...parts);
 }
 
@@ -231,8 +314,8 @@ function updateList(list) {
       active=j.id;localStorage.setItem('p3cActive',active);shown='';listHash='';await refresh(true);
     }});
     const fallback=()=>b.replaceChildren(h('span',{class:'txt'},(stageNames[j.stage]??j.stage).replace(/^等待/,'待')));
-    if(j.colors){
-      const img=h('img',{src:'/api/jobs/'+j.id+'/artifact/front.png?r='+j.revision,alt:''});
+    if(j.colors||j.editReady){
+      const img=h('img',{src:'/api/jobs/'+j.id+'/artifact/'+(j.colors?'front':'edit')+'.png?r='+j.revision,alt:''});
       img.addEventListener('error',fallback);b.append(img);
     } else fallback();
     if(attention.test(j.stage)&&j.stage!=='complete')b.append(h('span',{class:'flag','aria-hidden':'true'}));
@@ -245,6 +328,7 @@ let fetching=false;
 async function refresh(force=false) {
   if(fetching){if(force)shown='';return;}
   if(busy&&!force)return;
+  if(brush&&!force)return;
   fetching=true;
   try {
     const list=await api('/api/jobs');

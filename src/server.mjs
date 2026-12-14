@@ -5,7 +5,7 @@ import { mkdir, open, stat } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { randomUUID } from 'node:crypto';
-import { data, root } from './tools.mjs';
+import { data, openBlender, root } from './tools.mjs';
 import { Jobs, hash, invalid, publicJob, settingsOf } from './jobs.mjs';
 import { closeBridge, hi3d } from './hi3d.mjs';
 
@@ -33,12 +33,12 @@ async function streamFile(res, file, contentType, fileName) {
   await pipeline(createReadStream(file),res);
 }
 
-async function readBody(req) {
+async function readBody(req, limit=32768) {
   let size=0;
   const chunks=[];
   for await (const chunk of req) {
     size+=chunk.length;
-    if (size>32768) throw invalid('请求内容过大。',413);
+    if (size>limit) throw invalid('请求内容过大。',413);
     chunks.push(chunk);
   }
   if (!size) return {};
@@ -97,7 +97,7 @@ async function artifact(res,id,file,version) {
   if (Number(version)!==job.revision) throw invalid('文件版本已更新。',409);
   const available=publicJob(job).artifacts;
   if (!Object.hasOwn(available,file)) throw invalid('尚未生成或审批该文件。',404);
-  const from=path.join(data,'jobs',id,file==='generated.glb'?'':job.folder,file);
+  const from=file==='edit.png'?path.join(data,'jobs',id,'edit','overlay.png'):path.join(data,'jobs',id,file==='generated.glb'?'':job.folder,file);
   if (file==='print.gcode.3mf') {
     if (await hash(from)!==job.approvedExport) throw invalid('切片包发生变化，导出已暂停。',409);
   }
@@ -131,6 +131,14 @@ async function route(req,res) {
   const [,id,action]=matching;
   if (req.method==='GET'&&!action) return send(res,200,{...publicJob(jobs.get(id)),history:jobs.history(id)});
   if (req.method==='GET'&&action?.startsWith('artifact/')) return artifact(res,id,action.slice(9),url.searchParams.get('r'));
+  if (req.method==='POST'&&action==='brush') return send(res,201,publicJob(await jobs.createEdit(id,await readBody(req,3*1024*1024))));
+  if (req.method==='GET'&&action==='edit_request') return send(res,200,jobs.editRequest(id));
+  if (req.method==='POST'&&action==='edit_done') return send(res,200,publicJob(await jobs.editDone(id)));
+  if (req.method==='POST'&&action==='open_blender') {
+    const request=jobs.editRequest(id);
+    if (request.stage!=='await_edit') throw invalid('圈选区域定位完成后才能打开。',409);
+    return send(res,200,await openBlender(request.files.model_glb));
+  }
   if (req.method==='POST'&&action) return send(res,200,publicJob(jobs.action(id,action,await readBody(req))));
   throw invalid('未知任务操作。',404);
 }

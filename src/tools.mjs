@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createConnection } from 'node:net';
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -98,6 +99,36 @@ export async function prepare(source, folder, settings) {
   await run(blender,['-b','--factory-startup','--python-exit-code','3','--python',path.join(root,'blender','prepare.py'),'--',
     source,path.join(data,'native-p3c.json'),path.join(folder,'model.3mf'),profiles,folder],folder,600000);
   return json(path.join(folder,'model.json'));
+}
+
+export async function editPrepare(folder, view) {
+  await run(blender,['-b','--factory-startup','--python-exit-code','3','--python',path.join(root,'blender','edit_prepare.py'),'--',
+    path.join(folder,'base.3mf'),path.join(folder,'mask.png'),path.join(folder,'view.png'),view,folder],folder,600000);
+  return json(path.join(folder,'mask.json'));
+}
+
+function listening(port) {
+  return new Promise(resolve=>{
+    const socket=createConnection({host:'127.0.0.1',port});
+    socket.once('connect',()=>{socket.destroy();resolve(true);});
+    socket.once('error',()=>resolve(false));
+    socket.setTimeout(800,()=>{socket.destroy();resolve(false);});
+  });
+}
+
+// Opens a windowed Blender with the project's Blender MCP add-on (the add-on cannot run in -b mode)
+// and imports the edit package, so any MCP-capable AI can work on it.
+export async function openBlender(glb) {
+  if (await listening(9876)) return {opened:false,message:'Blender MCP 已在运行（端口 9876）。AI 会通过 MCP 导入模型。'};
+  const resources=path.join(root,'data','blender-mcp','blender-user');
+  await stat(path.join(resources,'scripts','addons','blender_mcp.py')).catch(()=>{throw new Error('项目的 Blender MCP 插件缺失，见 README。');});
+  const env={...process.env,BLENDER_USER_RESOURCES:resources};
+  for (const key of ['BLENDER_USER_ADDONS','BLENDER_USER_CONFIG','BLENDER_USER_SCRIPTS','BLENDER_USER_EXTENSIONS']) delete env[key];
+  const load='import bpy\n[bpy.data.objects.remove(o) for o in list(bpy.data.objects)]\nbpy.ops.import_scene.gltf(filepath='+JSON.stringify(glb)+')';
+  const child=spawn(blender,['--factory-startup','--addons','blender_mcp','--python-expr',load],
+    {cwd:root,env,detached:true,stdio:'ignore',windowsHide:false});
+  child.unref();
+  return {opened:true,message:'已打开 Blender 并导入修改包。'};
 }
 
 export async function slice(folder) {

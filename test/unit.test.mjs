@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 process.env.P3C_DATA_DIR=await mkdtemp(path.join(os.tmpdir(),'p3c-jobs-unit-'));
-const { Jobs, settingsOf, publicJob }=await import('../src/jobs.mjs');
+const { Jobs, settingsOf, publicJob, brushRequest }=await import('../src/jobs.mjs');
 const { findGlb }=await import('../src/hi3d.mjs');
 const id='b13773a2-7a58-47c9-acbe-dead4fed2950';
 
@@ -63,4 +63,14 @@ test('recovery resumes local work and parks uncertain paid submissions',()=>{
     jobs.recover();
     assert.equal(jobs.get(id).stage,'prepare_queue');
   } finally{jobs.db.close();}
+});
+test('brush requests need a known view, an instruction and a PNG mask',()=>{
+  const png='data:image/png;base64,'+Buffer.from('89504e470d0a1a0a0000','hex').toString('base64');
+  const ok=brushRequest({view:'front',prompt:' 给眼睛上色 ',mask:png});
+  assert.equal(ok.prompt,'给眼睛上色');
+  assert.equal(ok.mask.subarray(0,4).toString('hex'),'89504e47');
+  assert.throws(()=>brushRequest({view:'slice',prompt:'x',mask:png}),/视图/);
+  assert.throws(()=>brushRequest({view:'front',prompt:'  ',mask:png}),/修改要求/);
+  assert.throws(()=>brushRequest({view:'front',prompt:'x',mask:'data:image/jpeg;base64,/9j/'}),/遮罩/);
+  assert.throws(()=>brushRequest({view:'front',prompt:'x'.repeat(1001),mask:png}),/1000/);
 });

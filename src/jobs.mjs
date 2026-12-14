@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, stat } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { data, prepare, slice } from './tools.mjs';
+import { data, editPrepare, prepare, slice } from './tools.mjs';
 import { hi3d, quoteGeneration, quoteMulticolor, downloadGlb, findGlb } from './hi3d.mjs';
 
 export function invalid(message, status=400) { return Object.assign(new Error(message),{status}); }
@@ -25,8 +25,22 @@ export function settingsOf(input={}) {
     pose_mode:poseMode,pitch_deg:pitch,roll_deg:roll};
 }
 export const idFormat=/^[a-f0-9-]{36}$/;
-const inProgress=['prepare_work','slice_work','generation_quote_work','multicolor_quote_work','generation_submit_work','multicolor_submit_work','generation_poll_work','multicolor_poll_work','reconcile_work'];
-const ready=['prepare_queue','slice_queue','generation_quote_queue','multicolor_quote_queue','generation_submit_queue','multicolor_submit_queue','generation_poll_queue','multicolor_poll_queue','reconcile_queue'];
+export const brushViews=['front','side','back','bottom'];
+const brushStages=['await_model','await_export','complete'];
+const editFiles=['base.glb','overlay.png','view.png','mask.png'];
+const mib=1024*1024;
+
+export function brushRequest(body={}) {
+  const view=body.view, prompt=typeof body.prompt==='string'?body.prompt.trim():'';
+  if (!brushViews.includes(view)) throw invalid('请在正面、侧面、背面或底面视图上圈选。');
+  if (!prompt||prompt.length>1000) throw invalid('请写下修改要求（1000 字以内）。');
+  const match=/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(body.mask??'');
+  const mask=match?Buffer.from(match[1],'base64'):null;
+  if (!mask||mask.length>2*mib||!mask.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))) throw invalid('圈选遮罩无效，请重新圈选。');
+  return {view,prompt,mask};
+}
+const inProgress=['edit_work','prepare_work','slice_work','generation_quote_work','multicolor_quote_work','generation_submit_work','multicolor_submit_work','generation_poll_work','multicolor_poll_work','reconcile_work'];
+const ready=['edit_queue','prepare_queue','slice_queue','generation_quote_queue','multicolor_quote_queue','generation_submit_queue','multicolor_submit_queue','generation_poll_queue','multicolor_poll_queue','reconcile_queue'];
 const paid=new Set(['generation_submit_work','multicolor_submit_work']);
 const knownStatuses=new Set(['succeeded','success','completed']);
 const endedStatuses=new Set(['failed','cancelled','canceled','error']);
@@ -67,8 +81,9 @@ export class Jobs {
   }
   list() {
     return this.db.prepare('SELECT snapshot FROM jobs ORDER BY changed DESC LIMIT 100').all().map(row=>{
-      const {id,name,stage,changed,revision,progress,output,model}=JSON.parse(row.snapshot);
-      return {id,name,stage,changed,revision,progress,colors:model?.colors.length,seconds:output?.seconds,grams:output?.grams};
+      const {id,name,stage,changed,revision,progress,output,model,edit,parent}=JSON.parse(row.snapshot);
+      return {id,name,stage,changed,revision,progress,colors:model?.colors.length,seconds:output?.seconds,grams:output?.grams,
+        parent:parent??null,editReady:!!edit?.selection,prompt:edit?.prompt};
     });
   }
   history(id) {
@@ -78,6 +93,54 @@ export class Jobs {
     const row=this.db.prepare('SELECT snapshot FROM jobs WHERE stage IN ('+ready.map(()=>'?').join(',')+') AND due<=? ORDER BY changed LIMIT 1').get(...ready,Date.now());
     return row?JSON.parse(row.snapshot):null;
   }
+  // A brush edit becomes a child job. The parent stays untouched; the child carries the
+  // circled area and the request until an AI returns an edited model.
+  async createEdit(parentId, body) {
+    const parent=this.get(parentId);
+    if (!brushStages.includes(parent.stage)||!parent.folder||!parent.model) throw invalid('模型处理完成后才能用画笔修改。',409);
+    const {view,prompt,mask}=brushRequest(body);
+    const from=path.join(data,'jobs',parent.id,parent.folder);
+    if (await hash(path.join(from,'model.3mf'))!==parent.modelHash) throw invalid('模型文件发生变化，请重新处理后再修改。',409);
+    const id=randomUUID(), edit=path.join(data,'jobs',id,'edit');
+    await mkdir(edit,{recursive:true});
+    await copyFile(path.join(from,'model.3mf'),path.join(edit,'base.3mf'));
+    await copyFile(path.join(from,view+'.png'),path.join(edit,'view.png'));
+    await writeFile(path.join(edit,'mask.png'),mask);
+    const reference=parent.mime?path.join('jobs',parent.id,parent.input):parent.edit?.reference??null;
+    const now=Date.now();
+    const settings={...parent.settings,cut_mm:0,pose_mode:'source',pitch_deg:0,roll_deg:0,locked_colors:[]};
+    const job={id,name:parent.name.replace(/( · 修改 \d+)?$/,'')+' · 修改 '+(this.children(parent.id)+1),stage:'edit_queue',created:now,changed:now,due:now,
+      revision:1,input:null,mime:null,source:null,settings,cloud:{},spend:[],parent:parent.id,
+      edit:{prompt,view,parentName:parent.name,parentRevision:parent.revision,reference,selection:null}};
+    this.db.prepare('INSERT INTO jobs VALUES (?,?,?,?,?)').run(id,job.stage,now,now,JSON.stringify(job));
+    this.db.prepare('INSERT INTO events(job_id,at,stage,detail) VALUES (?,?,?,?)').run(id,now,job.stage,'画笔修改：'+prompt.slice(0,80));
+    return job;
+  }
+  children(parentId) {
+    return this.db.prepare("SELECT count(*) AS n FROM jobs WHERE json_extract(snapshot,'$.parent')=?").get(parentId).n;
+  }
+  editRequest(id) {
+    const job=this.get(id);
+    if (!job.edit) throw invalid('这个任务不是画笔修改。',404);
+    const dir=path.join(data,'jobs',id,'edit');
+    return {job_id:id,stage:job.stage,prompt:job.edit.prompt,view:job.edit.view,parent:job.parent,parent_name:job.edit.parentName,
+      selection:job.edit.selection,
+      files:{model_glb:path.join(dir,'base.glb'),overlay_png:path.join(dir,'overlay.png'),view_png:path.join(dir,'view.png'),
+        reference_image:job.edit.reference?path.join(data,job.edit.reference):null},
+      output_glb:path.join(dir,'edited.glb')};
+  }
+  async editDone(id) {
+    const job=this.get(id);
+    if (job.stage!=='await_edit') throw invalid('这个任务当前不在等待 AI 修改。',409);
+    const file=path.join(data,'jobs',id,'edit','edited.glb');
+    const info=await stat(file).catch(()=>null);
+    if (!info?.isFile()) throw invalid('还没有找到修改后的模型：'+file,409);
+    if (info.size>200*mib) throw invalid('修改后的模型超过 200 MiB。',413);
+    const head=(await readFile(file)).subarray(0,12);
+    if (head.toString('ascii',0,4)!=='glTF'||head.readUInt32LE(4)!==2) throw invalid('修改结果必须是 GLB 文件。');
+    return this.update(job,'prepare_queue',{source:'edit/edited.glb',sourceHash:await hash(file),error:null},'AI 已提交修改结果');
+  }
+
   create(id, name, source, mime, settings, sha256) {
     const now=Date.now(), image=!!mime;
     const stage=image?'generation_quote_queue':'prepare_queue';
@@ -133,8 +196,13 @@ export class Jobs {
         throw invalid('切片版本或审批状态已变化。',409);
       return this.update(job,'complete',{approvedExport:job.sliceHash,error:null});
     }
+    if (kind==='cancel_edit') {
+      if (!job.edit||!['edit_queue','await_edit'].includes(job.stage)&&!(job.stage==='failed'&&job.failedOp==='edit_work'))
+        throw invalid('当前不能取消这次修改。',409);
+      return this.update(job,'failed',{failedOp:'edit_cancelled',error:'已取消这次画笔修改，原模型没有变化。'});
+    }
     if (kind==='retry') {
-      if (job.stage!=='failed'||!['prepare_work','slice_work','generation_poll_work','multicolor_poll_work'].includes(job.failedOp))
+      if (job.stage!=='failed'||!['edit_work','prepare_work','slice_work','generation_poll_work','multicolor_poll_work'].includes(job.failedOp))
         throw invalid('请按当前错误提示处理。',409);
       return this.update(job,job.failedOp.replace(/_work$/,'_queue'),{error:null,pollErrors:0});
     }
@@ -150,6 +218,10 @@ export class Jobs {
     const folder=path.join(data,'jobs',job.id);
     try {
       switch (job.stage) {
+        case 'edit_work': {
+          const selection=await editPrepare(path.join(folder,'edit'),job.edit.view);
+          return this.update(job,'await_edit',{edit:{...job.edit,selection},error:null});
+        }
         case 'prepare_work': {
           const sub='rev-'+job.revision+'-'+randomUUID();
           const where=path.join(folder,sub);
@@ -245,7 +317,9 @@ export function publicJob(job) {
   }
   if (output && job.folder) artifacts['slice.png']='/api/jobs/'+id+'/artifact/slice.png?r='+revision;
   if (stage==='complete' && job.approvedExport===sliceHash) artifacts['print.gcode.3mf']='/api/jobs/'+id+'/artifact/print.gcode.3mf?r='+revision;
+  if (job.edit?.selection) artifacts['edit.png']='/api/jobs/'+id+'/artifact/edit.png?r='+revision;
   if (job.cloud.generation) artifacts['generated.glb']='/api/jobs/'+id+'/artifact/generated.glb?r='+revision;
   return {id,name,stage,created,changed,revision,settings,model,output,modelHash,sliceHash,error,progress,cloud,spend,
-    quote,artifacts,failedOp,hasLocalModel:!!job.source,inputKind:mime?'image':'model'};
+    quote,artifacts,failedOp,hasLocalModel:!!job.source,inputKind:mime?'image':job.edit?'edit':'model',parent:job.parent??null,
+    edit:job.edit?{prompt:job.edit.prompt,view:job.edit.view,parentName:job.edit.parentName,selection:job.edit.selection}:null};
 }
