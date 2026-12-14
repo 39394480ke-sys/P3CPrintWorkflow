@@ -21,7 +21,7 @@ micromamba create --yes --prefix $prefix --override-channels -c conda-forge 'nod
 
 ### 仓库
 
-代码托管在 GitHub 仓库。`data/` 下只提交 `native-p3c.json`，任务、数据库、运行时布局和 Mamba 环境都留在本机。
+代码托管在 GitHub 仓库 https://github.com/39394480ke-sys/P3CPrintWorkflow ，分支 main。`data/` 下只提交 `native-p3c.json`，任务、数据库、运行时布局和 Mamba 环境都留在本机。
 
 `data/native-p3c.json` 是从已验证的本机 Bambu Studio P3C 五路 PLA Basic 项目提取的可信配置。任务输入中的切片设置仅用于解析源模型色号。图生 3D 使用已授权的 Hi3D MCP，图片建模和多色处理各自有报价，工作台在确认对应报价后提交。已分色模型可直接进入本地处理。
 
