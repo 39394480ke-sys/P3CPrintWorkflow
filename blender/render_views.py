@@ -28,6 +28,9 @@ def render_views(bm, labels, palette, folder, cut_mm, colors):
     scene.render.resolution_y = 440
     scene.render.resolution_percentage = 100
     scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+    # Transparent background lets the workbench viewport supply its own dark backdrop.
+    scene.render.film_transparent = True
     scene.view_settings.view_transform = "Standard"
     scene.display.shading.light = "STUDIO"
     scene.display.shading.color_type = "MATERIAL"
